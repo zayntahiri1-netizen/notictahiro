@@ -1,0 +1,96 @@
+# ═══════════════════════════════════════════════════════════════════════
+#  نشر دوال Supabase
+# ───────────────────────────────────────────────────────────────────────
+#  لماذا هنا لا من الهاتف:
+#    حزمة supabase على npm تتحقّق من process.platform وتقبل darwin
+#    وlinux وwin32 فقط. وTermux يُعرّف نفسه android، فترمي
+#    "Unsupported platform: android" قبل أن تفعل شيئاً. وليس في Termux
+#    ما يُصلح ذلك — الحدّ في الحزمة لا في الجهاز.
+#
+#    فالنشر ينتقل إلى حيث يعمل أصلاً: مُشغّل Ubuntu حقيقي.
+#
+#  متى يعمل:
+#    • تلقائياً حين يتغيّر شيء داخل supabase/functions أو config.toml
+#    • يدوياً من تبويب Actions ← Deploy Supabase Functions ← Run workflow
+#
+#  ⚠️ يحتاج سرّاً واحداً: SUPABASE_ACCESS_TOKEN
+#     Settings ← Secrets and variables ← Actions ← New repository secret
+#
+#  ⚠️ ننشر gemini-proxy وحدها بالاسم، لا كل الدوال.
+#     "supabase functions deploy" بلا اسم ينشر الجميع — ومنها
+#     device-sync التي تتحقّق من JWT. وإعادة نشرها بإعدادٍ مختلف
+#     عمّا نُشرت به أول مرة تكسر مزامنة المستخدمين بصمت.
+#
+#  ⚠️ ولا نمرّر --no-verify-jwt: الراية أُزيلت من CLI. التحقّق يُضبط
+#     في supabase/config.toml، وفيه أصلاً:
+#         [functions.gemini-proxy]
+#         verify_jwt = false
+#     فحذف ذلك القسم يعني ردّ 401 على كل نداء من التطبيق.
+# ═══════════════════════════════════════════════════════════════════════
+name: Deploy Supabase Functions
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/functions/**'
+      - 'supabase/config.toml'
+      - '.github/workflows/deploy-functions.yml'
+  workflow_dispatch:
+    inputs:
+      function_name:
+        description: 'اسم الدالة المراد نشرها'
+        required: true
+        default: 'gemini-proxy'
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      # معرّف المشروع من config.toml لا من سرٍّ ثانٍ — مصدرٌ واحد
+      # للحقيقة، فلا يفترقان حين يتغيّر أحدهما.
+      - name: Read project ref
+        id: ref
+        run: |
+          REF=$(grep -oP 'project_id\s*=\s*"\K[^"]+' supabase/config.toml)
+          [ -n "$REF" ] || { echo "❌ لم أجد project_id في supabase/config.toml"; exit 1; }
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          echo "✅ المشروع: $REF"
+
+      - name: Verify JWT setting is present
+        run: |
+          if grep -A2 '^\[functions\.gemini-proxy\]' supabase/config.toml | grep -q 'verify_jwt'; then
+            echo "✅ إعداد verify_jwt موجود"
+          else
+            echo "⚠️ لم أجد verify_jwt تحت [functions.gemini-proxy]."
+            echo "   الافتراضي حينها true، وسيردّ التطبيق 401 على كل نداء."
+            grep -A2 '^\[functions\.gemini-proxy\]' supabase/config.toml || true
+          fi
+
+      - name: Deploy
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          # الاسم عبر البيئة لا داخل سطر الصدفة: تداخل اقتباسات YAML
+          # مع تعبير GitHub مع الصدفة يُنتج اسماً مشوّهاً بصمت.
+          FN: ${{ github.event.inputs.function_name || 'gemini-proxy' }}
+          REF: ${{ steps.ref.outputs.ref }}
+        run: |
+          if [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
+            echo "❌ السرّ SUPABASE_ACCESS_TOKEN غير مضبوط في المستودع."
+            echo "   Settings ← Secrets and variables ← Actions ← New repository secret"
+            exit 1
+          fi
+          echo "📦 نشر $FN إلى $REF"
+          supabase functions deploy "$FN" --project-ref "$REF"
+
+      - name: Done
+        run: |
+          echo "✅ نُشرت. التوليفة فعّالة الآن."
+          echo "   كل استجابة صارت تحمل حقل provider — افتح أي وظيفة ذكاء"
+          echo "   اصطناعي في التطبيق لترى أيّ مزوّد أجاب."
